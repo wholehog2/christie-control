@@ -19,6 +19,7 @@ from themes import THEMES, qss, shut_qss, slider_qss
 CFG = Path(os.environ["CHRISTIE_CONFIG"]).expanduser() if os.environ.get("CHRISTIE_CONFIG") else Path.home() / ".christie_control.json"
 BAK = CFG.with_name(CFG.name + ".bak")
 DEFAULT = {"theme": "Sombre", "poll": 5, "confirm_off": True, "stagger": 2, "listen": True,
+           "fan": {"low": 1000, "green": 3800, "amber": 4500},
            "projectors": [{"name": "VP 1", "ip": "192.168.0.10", "port": PORT, "inputs": list(INPUTS)}]}
 LOAD_WARNING = ""
 
@@ -540,13 +541,26 @@ def lock_svg(c, closed):
             f'stroke-width="4" stroke-linecap="round"/><rect x="10" y="22" width="28" height="20" rx="4" fill="{c}"/></svg>')
 
 
-# Vitesses des ventilateurs (tr/min) pour les couleurs du vumètre.
-# Christie ne publie pas de vitesse nominale pour le D20HD-HS ; ces valeurs viennent des seuils d'alerte du manuel
-# de service HS 2K (alerte « ventilateur trop lent » entre ~1 960 et ~2 870 tr/min selon le ventilateur, soit
-# environ 75 % de la vitesse normale) et sont à ajuster d'après les valeurs lues sur ton projecteur.
-FAN_LOW = 2000        # en dessous : ventilateur trop lent (valeur affichée en rouge)
-FAN_GREEN_MAX = 4200  # jusqu'ici : fonctionnement normal (vert)
-FAN_AMBER_MAX = 4800  # jusqu'ici : élevé (orange) ; au-dessus : trop rapide (rouge)
+# Vitesses des ventilateurs (tr/min) pour les couleurs du vumètre et les alertes.
+# Valeurs relevées sur un D20HD-HS : ~2 000 à 2 300 tr/min pour un rapport cyclique de 56 à 64 %, donc le maximum
+# (100 %) est autour de 3 600 tr/min. Les seuils sont larges pour ne pas alerter en fonctionnement normal.
+FAN_LOW = 1000        # en dessous : ventilateur arrêté ou presque (valeur affichée en rouge, alerte)
+FAN_GREEN_MAX = 3800  # jusqu'ici : fonctionnement normal (vert), même à plein régime
+FAN_AMBER_MAX = 4500  # jusqu'ici : élevé (orange, alerte) ; au-dessus : trop rapide (rouge)
+FAN_DEFAULT = {"low": FAN_LOW, "green": FAN_GREEN_MAX, "amber": FAN_AMBER_MAX}
+
+
+def set_fan_limits(f):
+    """Applique les plages réglées dans les paramètres (ordre garanti : arrêt < vert < orange)."""
+    global FAN_LOW, FAN_GREEN_MAX, FAN_AMBER_MAX
+    try:
+        low, green, amber = (int(f.get(k, FAN_DEFAULT[k])) for k in ("low", "green", "amber"))
+    except (TypeError, ValueError, AttributeError):
+        low, green, amber = FAN_DEFAULT["low"], FAN_DEFAULT["green"], FAN_DEFAULT["amber"]
+    low = max(0, low)
+    green = max(low + 1, green)
+    amber = max(green + 1, amber)
+    FAN_LOW, FAN_GREEN_MAX, FAN_AMBER_MAX = low, green, amber
 
 
 class VuMeter(QWidget):
@@ -556,7 +570,7 @@ class VuMeter(QWidget):
 
     def __init__(self, name):
         super().__init__()
-        self.name, self.value, self.shown, self.peak, self.vmax = name, None, 0.0, 0, 5000
+        self.name, self.value, self.shown, self.peak, self.vmax = name, None, 0.0, 0, max(5000, int(FAN_AMBER_MAX * 1.15))
         self.anim = QVariantAnimation(self)
         self.anim.setDuration(450)
         self.anim.valueChanged.connect(self._tick)
@@ -2140,7 +2154,7 @@ QLabel#lcd {{ background: #09110c; color: #67f59a; border-radius: 7px; padding: 
 
     def fan_check(self, fans):
         """Alertes ventilateurs (seuils FAN_LOW / FAN_GREEN_MAX / FAN_AMBER_MAX). fans = [tr/min | None] x 3, ou None
-        quand les vitesses ne sont pas exploitables. Une alerte n'apparaît qu'après deux relevés consécutifs identiques
+        quand les vitesses ne sont pas exploitables. Une alerte n'apparaît qu'après trois relevés consécutifs identiques
         (pas de fausse alerte sur une mesure isolée) et disparaît dès que la vitesse redevient normale."""
         counts = getattr(self, "fan_counts", None)
         if counts is None:
@@ -2159,9 +2173,9 @@ QLabel#lcd {{ background: #09110c; color: #67f59a; border-radius: 7px; padding: 
             prev, n = counts.get(i, (None, 0))
             n = n + 1 if prev == state else 1
             counts[i] = (state, n)
-            if n == 1:  # première mesure anormale : on la confirme tout de suite, sans attendre la prochaine actualisation
+            if n < 3:  # mesure anormale : on la confirme tout de suite (1 s plus tard), sans attendre la prochaine actualisation
                 QTimer.singleShot(1000, self.fan_recheck)
-            if n >= 2:
+            if n >= 3:
                 level, word = self.FAN_WORDS[state]
                 self.main.set_alert(key, level, f"{self.cfg['name']} : ventilateur {i + 1} {word}")
 
@@ -2442,6 +2456,29 @@ class Settings(QDialog):
                                 "(demande scapy + Npcap sous Windows, droits administrateur)")
         self.listen.setChecked(cfg.get("listen", True))
         v.addWidget(self.listen)
+        fl = QHBoxLayout()
+        fl.addWidget(QLabel("Ventilateurs (tr/min) : alerte « trop lent » sous"))
+        fan = {**FAN_DEFAULT, **(cfg.get("fan") or {})}
+        self.fan = {}
+        for k, text in (("low", None), ("green", "vert (normal) jusqu'à"), ("amber", "orange jusqu'à (rouge au-dessus)")):
+            if text:
+                fl.addSpacing(14)
+                fl.addWidget(QLabel(text))
+            sp = QSpinBox()
+            sp.setRange(0, 20000)
+            sp.setSingleStep(100)
+            try:
+                sp.setValue(int(fan[k]))
+            except (TypeError, ValueError):
+                sp.setValue(FAN_DEFAULT[k])
+            self.fan[k] = sp
+            fl.addWidget(sp)
+        rb = QPushButton("Valeurs par défaut")
+        rb.clicked.connect(lambda: [self.fan[k].setValue(v) for k, v in FAN_DEFAULT.items()])
+        fl.addSpacing(14)
+        fl.addWidget(rb)
+        fl.addStretch()
+        v.addLayout(fl)
         n = QHBoxLayout()
         n.addWidget(QLabel("Carte réseau"))
         self.iface = QComboBox()
@@ -2550,6 +2587,7 @@ class Main(QMainWindow):
         self.setWindowTitle("Christie Control · D20HD-HS" + (f"  —  RÉGLAGES DE TEST : {CFG.name}" if os.environ.get("CHRISTIE_CONFIG") else ""))
         self.resize(1200, 820)
         self.cfg, self.cards = load(), []
+        set_fan_limits(self.cfg.get("fan"))
         self.cache_st = {}  # dernier état connu (entrée, shutter, luminosité, position, ventilateurs) par projecteur
         self.cache = {}  # dernières données lues par projecteur : conservées quand on change de look/thème
         self.locked, self.alerts, self.acked, self.side_frame = False, {}, set(), None
@@ -2925,6 +2963,9 @@ class Main(QMainWindow):
             self.cfg["iface"] = d.iface.currentData()
             self.cfg["confirm_off"], self.cfg["stagger"] = d.confirm.isChecked(), d.stagger.value()
             self.cfg["listen"] = d.listen.isChecked()
+            self.cfg["fan"] = {k: sp.value() for k, sp in d.fan.items()}
+            set_fan_limits(self.cfg["fan"])
+            self.cfg["fan"] = {"low": FAN_LOW, "green": FAN_GREEN_MAX, "amber": FAN_AMBER_MAX}  # ordre corrigé si besoin
             self.save()
             self.build()
 
