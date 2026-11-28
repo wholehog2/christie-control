@@ -2299,9 +2299,18 @@ QLabel#lcd {{ background: #09110c; color: #67f59a; border-radius: 7px; padding: 
     def load_info(self):
         bg(self.p.details, self.show_details)
 
+    def restore_cache(self):
+        """Nouveau look : on réaffiche tout de suite les dernières données connues (pas d'attente, pas de relecture)."""
+        d = self.main.cache.get(self.key)
+        if d:
+            self.info_loaded = True  # la relecture suivra aux actualisations (allumage, bouton Données)
+            self.show_details(d, None)
+
     def show_details(self, d, err):
         """Affiche les données rangées par catégories (panneau, bandeau de la Console ou afficheur du Mixeur)."""
         self.last_details = d
+        if d is not None and not err:
+            self.main.cache[self.key] = d
         if err or d is None:
             msg = str(err) if err else "aucune donnée"
             if self.strip is not None:
@@ -2502,6 +2511,7 @@ class Main(QMainWindow):
         self.setWindowTitle("Christie Control · D20HD-HS" + (f"  —  RÉGLAGES DE TEST : {CFG.name}" if os.environ.get("CHRISTIE_CONFIG") else ""))
         self.resize(1200, 820)
         self.cfg, self.cards = load(), []
+        self.cache = {}  # dernières données lues par projecteur : conservées quand on change de look/thème
         self.locked, self.alerts, self.acked, self.side_frame = False, {}, set(), None
         root = QWidget()
         self.setCentralWidget(root)
@@ -2695,6 +2705,7 @@ class Main(QMainWindow):
             self.timer.start(self.cfg["poll"] * 1000)
         self.sync_net(True)
         for c in self.cards:
+            c.restore_cache()
             c.refresh()
         self.start_listener()
 

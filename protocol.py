@@ -347,7 +347,7 @@ class Projector:
         cmds = ["ILI?", "FVI?", "ICI?", "SST?", "MIF+RESL?", "MIF+SGFT?", "MIF+VREF?", "LSE?",
                 "FAN+FA01?", "FAN+FA02?", "FAN+FA03?"]
         # Une seule conversation, sans attente : la dernière réponse (FAN+FA03) signale que tout est arrivé.
-        msgs = self.ask(*cmds, timeout=10.0, idle=1.0, want=len(cmds), until="FAN+FA03", gap=0.02)
+        msgs = self.ask(*cmds, timeout=10.0, idle=1.0, want=1, until="FAN+FA03", gap=0.02)
         if not any(m.startswith("ICI") for m in msgs):  # réseau absent : une relecture
             msgs += self.ask("ICI?", timeout=4.0, idle=0.7, want=2)
         if not msgs:
