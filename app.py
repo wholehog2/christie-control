@@ -1258,6 +1258,7 @@ class Card(QFrame):
             return
         self.lamp_sl.setToolTip("")
         self.lamp_ready, self.lamp_last = True, v
+        self.keep(lamp=v)
         self.lamp_set_silent(v)
 
     def video_panel(self, items, cols=0, vertical=False, framed=False):
@@ -1912,6 +1913,7 @@ QLabel#lcd {{ background: #09110c; color: #67f59a; border-radius: 7px; padding: 
             if n is None:
                 continue  # le VP ne répond pas à cette lecture : on garde l'état connu
             self.ori[key] = True if n == 1 else False if n == 0 else None  # 2 = automatique
+            self.keep(ori=dict(self.ori))
             if "ori_" + key not in self.pending and key in self.ori_btn:
                 self.ori_btn[key].set("ok" if self.ori[key] else "off")
         self.paint_ori()
@@ -1975,6 +1977,8 @@ QLabel#lcd {{ background: #09110c; color: #67f59a; border-radius: 7px; padding: 
             self.dot_cb(s)
         name = self.cfg["name"]
         self.last_st = None if err else st
+        if not err:
+            self.keep(st=dict(st))
         if err:
             self.fail += 1
             if self.fail == 2:  # deux échecs d'affilée : le VP est considéré hors ligne
@@ -2062,6 +2066,7 @@ QLabel#lcd {{ background: #09110c; color: #67f59a; border-radius: 7px; padding: 
     def apply_remote_state(self, st):
         """Même rendu que apply() pour les boutons, mais à partir d'une réponse vue sur le réseau."""
         self.last_st = st
+        self.keep(st=dict(st))
         on = st["pwr"] == "on"
         for g in self.groups:
             if g in self.pending:
@@ -2112,7 +2117,13 @@ QLabel#lcd {{ background: #09110c; color: #67f59a; border-radius: 7px; padding: 
         if self.data_panel is not None:
             self.data_panel.set_fans([None, None, None])
 
+    def keep(self, **kw):
+        """Mémorise l'état lu pour le réafficher tel quel après un changement de look ou de thème."""
+        self.main.cache_st.setdefault(self.key, {}).update(kw)
+
     def apply_fans(self, fans, err):
+        if not err and fans:
+            self.keep(fans=list(fans))
         if self.data_panel is not None:
             self.data_panel.set_fans([None, None, None] if err else fans, keep=not err)
         on = self.last_st is not None and self.last_st.get("pwr") == "on"
@@ -2305,6 +2316,34 @@ QLabel#lcd {{ background: #09110c; color: #67f59a; border-radius: 7px; padding: 
         if d:
             self.info_loaded = True  # la relecture suivra aux actualisations (allumage, bouton Données)
             self.show_details(d, None)
+        c = self.main.cache_st.get(self.key)
+        if not c or "st" not in c:
+            return
+        st = c["st"]
+        self.last_st, self.prev_pwr = st, st.get("pwr")
+        on = st.get("pwr") == "on"
+        self.dot.set("ok")
+        if self.dot_cb:
+            self.dot_cb("ok")
+        for g in self.groups:
+            self.led(g, (st.get(g) if (on or g == "pwr") else None), "ok")
+        self.sync_video(st.get("src") if on else None)
+        if c.get("ori"):
+            self.ori.update(c["ori"])
+            self.ori_loaded = True
+            for k, b in self.ori_btn.items():
+                b.set("ok" if self.ori.get(k) else "off")
+            self.paint_ori()
+        if self.lamp_sl is not None:
+            if on and c.get("lamp") is not None:
+                self.lamp_sl.setEnabled(True)
+                self.lamp_ready, self.lamp_last = True, c["lamp"]
+                self.lamp_set_silent(c["lamp"])
+            else:
+                self.mark_off()
+        if self.data_panel is not None:
+            self.data_panel.set_fans(c.get("fans") or [None, None, None] if on else [None, None, None])
+        self.update_state_lbl()
 
     def show_details(self, d, err):
         """Affiche les données rangées par catégories (panneau, bandeau de la Console ou afficheur du Mixeur)."""
@@ -2511,6 +2550,7 @@ class Main(QMainWindow):
         self.setWindowTitle("Christie Control · D20HD-HS" + (f"  —  RÉGLAGES DE TEST : {CFG.name}" if os.environ.get("CHRISTIE_CONFIG") else ""))
         self.resize(1200, 820)
         self.cfg, self.cards = load(), []
+        self.cache_st = {}  # dernier état connu (entrée, shutter, luminosité, position, ventilateurs) par projecteur
         self.cache = {}  # dernières données lues par projecteur : conservées quand on change de look/thème
         self.locked, self.alerts, self.acked, self.side_frame = False, {}, set(), None
         root = QWidget()
