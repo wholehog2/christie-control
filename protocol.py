@@ -238,7 +238,10 @@ class Projector:
                         buf += d.decode("latin-1")
                         _blink("rx")
                         if until and any(m.startswith(until) for m in split_msgs(buf)):
-                            break
+                            # dernière réponse reçue : on laisse 0,4 s aux réponses en retard (le VP ne répond pas
+                            # toujours dans l'ordre) avant de conclure
+                            s.settimeout(0.4)
+                            quiet, until = True, None
                     except socket.timeout:
                         if quiet or len(split_msgs(buf)) >= want:  # quiet : pas d'accusé attendu (SET)
                             break
@@ -348,8 +351,17 @@ class Projector:
                 "FAN+FA01?", "FAN+FA02?", "FAN+FA03?"]
         # Une seule conversation, sans attente : la dernière réponse (FAN+FA03) signale que tout est arrivé.
         msgs = self.ask(*cmds, timeout=10.0, idle=1.0, want=1, until="FAN+FA03", gap=0.02)
-        if not any(m.startswith("ICI") for m in msgs):  # réseau absent : une relecture
-            msgs += self.ask("ICI?", timeout=4.0, idle=0.7, want=2)
+        # réponse absente (perdue, ou arrivée hors de la conversation) : on redemande ces seules commandes, ensemble
+        sst = sum(m.startswith("SST") for m in msgs)
+        missing = [c for c, ok in (("ILI?", any(m.startswith("ILI") for m in msgs)),
+                                   ("FVI?", any(m.startswith("FVI") for m in msgs)),
+                                   ("ICI?", any(m.startswith("ICI") for m in msgs)),
+                                   ("SST?", sst >= 2),
+                                   ("MIF+RESL?", any(m.startswith("MIF+RESL") for m in msgs)),
+                                   ("MIF+SGFT?", any(m.startswith("MIF+SGFT") for m in msgs)),
+                                   ("MIF+VREF?", any(m.startswith("MIF+VREF") for m in msgs))) if not ok]
+        if missing:
+            msgs += self.ask(*missing, timeout=8.0, idle=1.0, want=1, gap=0.1)
         if not msgs:
             raise OSError("aucune réponse du projecteur")
         for m in msgs:  # réponse d'un format inattendu : on l'affiche quand même au lieu de la perdre
