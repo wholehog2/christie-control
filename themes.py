@@ -6,6 +6,10 @@ THEMES = {  # le premier est le thème par défaut
     "Crépuscule":  dict(bg="#2a2438", card="#342d46", text="#f1ebff", sub="#b3a6d3", accent="#c084fc", border="#453c5e", btn="#3d3554", btn_h="#4b4268", shut="#b3200f", shut_h="#d4331c"),
     "Clair":       dict(bg="#f3f5f9", card="#ffffff", text="#1b2230", sub="#6b7587", accent="#2563eb", border="#dde2ec", btn="#eef1f7", btn_h="#e1e7f2", shut="#d6311b", shut_h="#ea4a30"),
     "Sable":       dict(bg="#f1ece2", card="#fbf7ee", text="#352e24", sub="#85775f", accent="#0f766e", border="#e3d9c4", btn="#efe6d3", btn_h="#e6dbc2", shut="#d6311b", shut_h="#ea4a30"),
+    "Obsidian & Gold": dict(bg="#0a0a0b", card="#141416", text="#f5f3ef", sub="#b8b2a6", accent="#d4af37", border="#2a261c", btn="#1e1c17", btn_h="#2b271f", shut="#b3200f", shut_h="#d4331c"),
+    "Midnight Ocean":  dict(bg="#07111f", card="#0e1e36", text="#e2e8f0", sub="#94a3b8", accent="#38bdf8", border="#183254", btn="#132947", btn_h="#1b385e", shut="#b3200f", shut_h="#d4331c"),
+    "Nordic Frost":    dict(bg="#11161d", card="#1b232e", text="#eceff4", sub="#9aa5b4", accent="#88c0d0", border="#293545", btn="#232d3b", btn_h="#2f3c4f", shut="#b3200f", shut_h="#d4331c"),
+    "Volcanic Amber":  dict(bg="#120f0c", card="#1e1915", text="#f5f2ee", sub="#b5aaa0", accent="#f59e0b", border="#332920", btn="#28211b", btn_h="#382e25", shut="#b3200f", shut_h="#d4331c"),
 }
 
 
