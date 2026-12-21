@@ -574,7 +574,7 @@ class VuMeter(QWidget):
         self.anim = QVariantAnimation(self)
         self.anim.setDuration(450)
         self.anim.valueChanged.connect(self._tick)
-        self.setMinimumSize(54, 150)  # la hauteur s'adapte à la catégorie (valeur en haut, nom en bas)
+        self.setMinimumSize(44, 150)  # la hauteur s'adapte à la catégorie (valeur en haut, nom en bas)
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
 
     def _tick(self, v):
@@ -692,9 +692,22 @@ class DataPanel(QWidget):
             self.grid.addWidget(fr, k, 0) if one else self.grid.addWidget(fr, k // 2, k % 2)
         self.grid.setColumnStretch(1, 0 if one else 1)
 
+    def two_cols_min(self):
+        """Largeur à partir de laquelle les blocs tiennent à deux par ligne."""
+        f1, f2, f3, f4 = (b.minimumSizeHint().width() for b in self.blocks)
+        return max(f1 + f2, f3 + f4) + self.grid.spacing()
+
+    def minimumSizeHint(self):
+        """Une seule colonne suffit au minimum : le panneau ne force pas la carte à être large (2 projecteurs côte à côte)."""
+        sh = super().minimumSizeHint()
+        return QSize(max(b.minimumSizeHint().width() for b in self.blocks), sh.height())
+
+    def adapt(self):
+        self.place(self.width() < self.two_cols_min())
+
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        self.place(e.size().width() < 400)
+        self.adapt()
 
     @staticmethod
     def _block(title):
@@ -705,6 +718,7 @@ class DataPanel(QWidget):
         v.setSpacing(6)
         c = QLabel(title)
         c.setObjectName("cap")
+        c.setWordWrap(True)
         v.addWidget(c)
         rows = QGridLayout()
         rows.setHorizontalSpacing(12)
@@ -771,11 +785,14 @@ class DataPanel(QWidget):
         if t:  # température système : à droite des heures, alignée à droite
             lab = QLabel(f"{t[0]} : {pretty(t[0], t[1])}")
             lab.setAlignment(Qt.AlignRight | Qt.AlignTop)
+            lab.setWordWrap(True)
             self.r1.addWidget(lab, 0, 2, Qt.AlignRight | Qt.AlignTop)
         self.set_lse(d["lse"])
         self._fill(self.r2, d["signal"])
         self._fill(self.r3, d["network"])
         self._fill(self.r4, d["versions"] + d["other"])
+        self.one_col = None  # les textes ont changé : on réévalue 1 ou 2 colonnes
+        self.adapt()
         self.set_fans(d["fans"] or [None, None, None], keep=True)
 
 
@@ -2386,7 +2403,16 @@ QLabel#lcd {{ background: #09110c; color: #67f59a; border-radius: 7px; padding: 
     def show_details(self, d, err):
         """Affiche les données rangées par catégories (panneau, bandeau de la Console ou afficheur du Mixeur)."""
         self.last_details = d
-        if d is not None and not err:
+        empty = d is not None and not (d["hours"] or d["network"] or d["versions"] or d["signal"])
+        if err or d is None or empty:
+            # lecture ratée ou vide (VP pas encore prêt, occupé...) : nouvel essai automatique à la prochaine
+            # actualisation, 5 fois au plus (ensuite le bouton « Données » reste disponible)
+            self.info_tries = getattr(self, "info_tries", 0) + 1
+            if self.info_tries <= 5 and self.last_st is not None:
+                self.info_loaded = False
+        else:
+            self.info_tries = 0
+        if d is not None and not err and not empty:
             self.main.cache[self.key] = d
         if err or d is None:
             msg = str(err) if err else "aucune donnée"
