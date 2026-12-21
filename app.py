@@ -1978,9 +1978,18 @@ QLabel#lcd {{ background: #09110c; color: #67f59a; border-radius: 7px; padding: 
             self.again = True
             return
         self.busy = True
-        bg(self.p.state, self.apply)
+        # Une seule conversation avec le VP : état, signal, luminosité, ventilateurs (+ position et erreur au besoin)
+        lamp = self.lamp_cfg()["cmd"] if self.lamp_sl is not None else "BRT"
+        ori, lse = not self.ori_loaded, self.poll_n % 6 == 0
+        bg(lambda: self.p.poll(lamp, ori=ori, lse=lse), self.apply_poll)
 
-    def apply(self, st, err):
+    def apply_poll(self, r, err):
+        if err or r is None:
+            self.apply(None, err or OSError("aucune réponse"))
+        else:
+            self.apply(r["st"], None, extra=r)
+
+    def apply(self, st, err, extra=None):
         self.busy = False
         if self.again:
             self.again = False
@@ -2028,27 +2037,35 @@ QLabel#lcd {{ background: #09110c; color: #67f59a; border-radius: 7px; padding: 
         self.refresh_info()
         if not err:
             self.poll_n += 1
-            if self.poll_n % 6 == 1:  # dernière erreur système : toutes les ~30 s
+            if extra is not None and "lse" in extra:  # lue avec l'actualisation
+                self.apply_lse(extra["lse"], None)
+            elif extra is None and self.poll_n % 6 == 1:  # dernière erreur système : toutes les ~30 s
                 bg(self.p.last_error, self.apply_lse)
         if not err and not self.ori_loaded:
             self.ori_loaded = True
-            bg(self.p.orientation, self.apply_ori)
+            if extra is not None and extra.get("ori") is not None:
+                self.apply_ori(extra["ori"], None)
+            else:
+                bg(self.p.orientation, self.apply_ori)
         if not err and not self.info_loaded:
             self.info_loaded = True
             self.load_info()
         if self.lamp_sl is not None and "lamp" not in self.pending:
             if on:  # luminosité (BRT) lue dès que le VP est allumé, puis à chaque actualisation
                 self.lamp_sl.setEnabled(True)
-                bg(self.read_lamp, self.apply_lamp)
+                if extra is not None and "lamp" in extra:
+                    self.apply_lamp(extra["lamp"], None)
+                else:
+                    bg(self.read_lamp, self.apply_lamp)
             else:
                 self.mark_off()
         if self.data_panel is not None and self.data_visible():  # vumètres des ventilateurs
             if on:
-                bg(self.p.fans, self.apply_fans)
+                self.read_fans(extra)
             else:
                 self.mark_off()
         elif on:  # panneau masqué : on surveille quand même les ventilateurs à chaque actualisation (alertes)
-            bg(self.p.fans, self.apply_fans)
+            self.read_fans(extra)
         if not on:
             self.fan_check(None)  # éteint, en transition ou hors ligne : les vitesses ne veulent plus rien dire
         self.update_state_lbl()
@@ -2130,6 +2147,13 @@ QLabel#lcd {{ background: #09110c; color: #67f59a; border-radius: 7px; padding: 
             self.lamp_sl.setToolTip("Le projecteur doit être allumé pour régler la luminosité")
         if self.data_panel is not None:
             self.data_panel.set_fans([None, None, None])
+
+    def read_fans(self, extra=None):
+        """Ventilateurs : déjà lus avec l'actualisation si possible, sinon lecture à part."""
+        if extra is not None and extra.get("fans") is not None:
+            self.apply_fans(extra["fans"], None)
+        else:
+            bg(self.p.fans, self.apply_fans)
 
     def keep(self, **kw):
         """Mémorise l'état lu pour le réafficher tel quel après un changement de look ou de thème."""

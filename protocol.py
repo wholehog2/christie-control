@@ -211,10 +211,12 @@ class Projector:
             with self._urg_lock:
                 self._urg -= 1
 
-    def ask(self, *cmds, timeout=3.0, idle=0.25, quiet=False, want=1, until=None, gap=0.05):
+    def ask(self, *cmds, timeout=3.0, idle=0.25, quiet=False, want=1, until=None, gap=0.05, settle=0.4, done=0):
         """Envoie des commandes, renvoie la liste des messages reçus (sans parenthèses).
         until : préfixe de la réponse de la DERNIÈRE commande. Le VP répond dans l'ordre : dès qu'elle arrive, tout est
-        reçu et on s'arrête tout de suite, sans attendre un silence (sinon on retombe sur idle / want)."""
+        reçu et on s'arrête (après settle secondes pour les réponses en retard), sans attendre un silence.
+        done : nombre de messages attendus ; on s'arrête dès qu'ils sont tous là (requêtes à une réponse chacune).
+        À défaut, on s'arrête après idle secondes de silence quand au moins want messages sont arrivés."""
         if not getattr(self._tl, "on", False):  # lecture de fond : on laisse passer les actions de l'utilisateur
             t0 = time.time()
             while self._urg and time.time() - t0 < 6.0:
@@ -223,11 +225,16 @@ class Projector:
             s = socket.create_connection((self.ip, self.port), timeout=timeout,
                                          source_address=(self.bind, 0) if self.bind else None)
             with s:
+                try:
+                    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)  # pas d'attente de Nagle sur les petits envois
+                except OSError:
+                    pass
                 self.own.append(tuple(s.getsockname()[:2]))
-                for c in cmds:
+                for k, c in enumerate(cmds):
                     s.sendall(f"({c})\n".encode())
                     _blink("tx")
-                    time.sleep(gap)
+                    if k < len(cmds) - 1:  # pas de pause inutile après la dernière commande
+                        time.sleep(gap)
                 buf, end = "", time.time() + timeout
                 s.settimeout(idle)
                 while time.time() < end:
@@ -237,10 +244,14 @@ class Projector:
                             break
                         buf += d.decode("latin-1")
                         _blink("rx")
+                        if done and len(split_msgs(buf)) >= done:
+                            break
                         if until and any(m.startswith(until) for m in split_msgs(buf)):
-                            # dernière réponse reçue : on laisse 0,4 s aux réponses en retard (le VP ne répond pas
-                            # toujours dans l'ordre) avant de conclure
-                            s.settimeout(0.4)
+                            # dernière réponse reçue : on laisse un court délai aux réponses en retard (le VP ne répond
+                            # pas toujours dans l'ordre) avant de conclure
+                            if settle <= 0:
+                                break
+                            s.settimeout(settle)
                             quiet, until = True, None
                     except socket.timeout:
                         if quiet or len(split_msgs(buf)) >= want:  # quiet : pas d'accusé attendu (SET)
@@ -248,7 +259,7 @@ class Projector:
         return split_msgs(buf)
 
     def _get(self, cmd, key):
-        return dict(parse(self.ask(cmd))).get(key)
+        return dict(parse(self.ask(cmd, done=1))).get(key)
 
     def power(self):   return _power(self._get("PWR?", "PWR"))
     def shutter(self): return _shutter(self._get("SHU?", "SHU"))
@@ -256,10 +267,12 @@ class Projector:
 
     def state(self):
         """Alimentation, shutter, source et signal en UNE conversation (rapide, la liaison reste libre)."""
-        msgs = self.ask("PWR?", "SHU?", "SIN+MAIN?", "MIF+RESL?", want=3)
+        msgs = self.ask("PWR?", "SHU?", "SIN+MAIN?", "MIF+RESL?", want=3, until="MIF+RESL", settle=0.05, gap=0.01)
         if not msgs:  # connexion acceptée mais aucune réponse : le VP est injoignable en pratique
             raise OSError("aucune réponse du projecteur")
-        d = dict(parse(msgs))
+        return self._state_from(dict(parse(msgs)))
+
+    def _state_from(self, d):
         pw = _power(d.get("PWR"))
         for cmd, key in (("PWR?", "PWR"), ("SHU?", "SHU"), ("SIN+MAIN?", "SIN+MAIN")):
             # réponse manquante : on la redemande, sauf en veille où shutter et source sont indisponibles
@@ -277,9 +290,49 @@ class Projector:
             out["sig"] = None
         return out
 
+    def poll(self, lamp="BRT", ori=False, lse=False):
+        """Actualisation complète en UNE conversation : état, signal, luminosité, ventilateurs (+ position et dernière
+        erreur quand demandées). Une seule connexion et pas d'attente : bien plus rapide que des lectures séparées.
+        Renvoie {"st": état, "lamp": int|None, "fans": [rpm]|None, "ori": {...}|None, "lse": (code, texte)|None}."""
+        cmds = ["PWR?", "SHU?", "SIN+MAIN?", "MIF+RESL?", f"{lamp}?"]
+        if ori:
+            cmds += ["CEL?", "SOR?"]
+        if lse:
+            cmds.append("LSE?")
+        cmds += ["FAN+FA01?", "FAN+FA02?", "FAN+FA03?"]
+        # La dernière réponse (FAN+FA03) signale que tout est arrivé ; éteint, elle n'arrive pas : 0,3 s de silence.
+        msgs = self.ask(*cmds, timeout=3.0, idle=0.3, want=1, until="FAN+FA03", settle=0.05, gap=0.01)
+        if not msgs:
+            raise OSError("aucune réponse du projecteur")
+        d = dict(parse(msgs))
+        out = {"st": self._state_from(d), "lamp": None, "fans": None}
+        for m in msgs:
+            mm = re.search(rf"^{re.escape(lamp)}!\s*(-?\d+)", m.strip(), re.I)
+            if mm:
+                out["lamp"] = int(mm[1])
+                break
+        if out["st"]["pwr"] == "on" and out["lamp"] is None:  # luminosité manquante : relecture à part
+            try:
+                for m in self.ask(f"{lamp}?", timeout=2.0, done=1):
+                    mm = re.search(rf"^{re.escape(lamp)}!\s*(-?\d+)", m.strip(), re.I)
+                    if mm:
+                        out["lamp"] = int(mm[1])
+                        break
+            except OSError:
+                pass
+        if ori:
+            out["ori"] = {"ceiling": _num_name(d.get("CEL"))[0] if "CEL" in d else None,
+                          "rear": _num_name(d.get("SOR"))[0] if "SOR" in d else None}
+        if lse:
+            out["lse"] = _num_name(d["LSE"]) if "LSE" in d else None
+        if out["st"]["pwr"] == "on":
+            fans = [_rpm(d.get(f"FAN+FA0{i}")) for i in (1, 2, 3)]
+            out["fans"] = fans if None not in fans else self.fans()  # réponse manquante : relecture à part
+        return out
+
     def _read_num(self, code):
         try:
-            d = dict(parse(self.ask(code + "?", timeout=2.5)))
+            d = dict(parse(self.ask(code + "?", timeout=2.5, done=1)))
         except OSError:
             return None
         n, _ = _num_name(d.get(code))
@@ -302,14 +355,14 @@ class Projector:
     def signal(self):
         """Signal réellement reçu : (largeur, hauteur) ; False = pas de signal ; None = indéterminé."""
         try:
-            return _parse_signal(dict(parse(self.ask("MIF+RESL?", timeout=2.0))).get("MIF+RESL"))
+            return _parse_signal(dict(parse(self.ask("MIF+RESL?", timeout=2.0, done=1))).get("MIF+RESL"))
         except OSError:
             return None
 
     def last_error(self):
         """Dernière erreur système (LSE?) : (code, texte) ; code 0 = aucune ; None = illisible."""
         try:
-            v = dict(parse(self.ask("LSE?", timeout=2.0))).get("LSE")
+            v = dict(parse(self.ask("LSE?", timeout=2.0, done=1))).get("LSE")
         except OSError:
             return None
         return None if v is None else _num_name(v)
@@ -317,14 +370,14 @@ class Projector:
     def fans(self):
         """Vitesse (tr/min) des ventilateurs 1 à 3 : [rpm | None] x 3."""
         try:
-            d = dict(parse(self.ask("FAN+FA01?", "FAN+FA02?", "FAN+FA03?", timeout=1.5, want=3)))
+            d = dict(parse(self.ask("FAN+FA01?", "FAN+FA02?", "FAN+FA03?", timeout=1.5, want=3, done=3, gap=0.01)))
         except OSError:
             return [None, None, None]
         out = [_rpm(d.get(f"FAN+FA0{i}")) for i in (1, 2, 3)]
         for i in (1, 2, 3):  # réponse manquante : on la redemande seule, pour que les trois valeurs arrivent ensemble
             if out[i - 1] is None:
                 try:
-                    out[i - 1] = _rpm(dict(parse(self.ask(f"FAN+FA0{i}?", timeout=1.5))).get(f"FAN+FA0{i}"))
+                    out[i - 1] = _rpm(dict(parse(self.ask(f"FAN+FA0{i}?", timeout=1.5, done=1))).get(f"FAN+FA0{i}"))
                 except OSError:
                     pass
         return out
@@ -350,7 +403,7 @@ class Projector:
         cmds = ["ILI?", "FVI?", "ICI?", "SST?", "MIF+RESL?", "MIF+SGFT?", "MIF+VREF?", "LSE?",
                 "FAN+FA01?", "FAN+FA02?", "FAN+FA03?"]
         # Une seule conversation, sans attente : la dernière réponse (FAN+FA03) signale que tout est arrivé.
-        msgs = self.ask(*cmds, timeout=10.0, idle=1.0, want=1, until="FAN+FA03", gap=0.02)
+        msgs = self.ask(*cmds, timeout=10.0, idle=1.0, want=1, until="FAN+FA03", gap=0.01, settle=0.15)
         # réponse absente (perdue, ou arrivée hors de la conversation) : on redemande ces seules commandes, ensemble
         sst = sum(m.startswith("SST") for m in msgs)
         missing = [c for c, ok in (("ILI?", any(m.startswith("ILI") for m in msgs)),
@@ -388,10 +441,12 @@ class Projector:
                 d["signal"].append((label, sig[code]))
         if not d["signal"]:
             d["signal"] = sst_signal
-        if not d["model"]:  # PIF n'est disponible qu'en mode service : simple essai
+        if not d["model"] and not getattr(self, "_no_pif", False):  # PIF : mode service seulement, essayé une fois
+            self._no_pif = True
             try:
-                v = dict(parse(self.ask("PIF+MDLN?", timeout=1.5))).get("PIF+MDLN")
+                v = dict(parse(self.ask("PIF+MDLN?", timeout=0.8, done=1))).get("PIF+MDLN")
                 d["model"] = (v or "").replace('"', "").strip()
+                self._no_pif = bool(not d["model"])
             except OSError:
                 pass
         # PIP : retiré de l'affichage ; température système : sortie des listes (affichée à côté des heures)
