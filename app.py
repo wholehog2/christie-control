@@ -1505,11 +1505,20 @@ class Card(QFrame):
             },
         }
         c = palettes[palette]
+        # Un thème choisi (barre du haut) s'applique à TOUTE l'interface : le look garde sa mise en page, mais ses
+        # couleurs viennent du thème. Avec « Sans thème », le look garde sa propre palette.
+        t = THEMES.get(self.main.cfg.get("theme"))
+        if t:
+            c = {"bg": t["bg"], "card": t["card"], "panel": t["bg"], "text": t["text"], "sub": t["sub"],
+                 "accent": t["accent"], "border": t["border"], "btn": t["btn"], "hover": t["btn_h"],
+                 "shut": t["shut"], "shut_h": t["shut_h"]}
         # La couleur des touches d'entrée est différenciée dans le look multicolore.
-        extra = """
-QPushButton[st="ok"] { background: #0878e8; color: white; border-color: #0878e8; }
+        extra = f"""
+QPushButton[st="ok"] {{ background: {c['accent'] if t else '#0878e8'}; color: white; border-color: {c['accent'] if t else '#0878e8'}; }}
 """
-        if palette == "color":
+        if t:
+            extra += f"QPushButton#fold {{ color: {c['accent']}; }}\n"
+        elif palette == "color":
             extra += """
 QPushButton[st="ok"] { background: #13a85b; border-color: #13a85b; }
 QPushButton#pwr[st="ok"] { border-color: #13c879; }
@@ -2741,6 +2750,8 @@ class Main(QMainWindow):
         self.style_side()
         if save:
             self.save()
+            if getattr(self, "cards", None):  # les looks à palette propre se recolorent d'après le thème
+                self.build()
 
     def style_side(self):
         """Barre latérale : le VP sélectionné est mis en avant discrètement (voile gris + fine barre d'accent)."""
